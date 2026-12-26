@@ -1,0 +1,21 @@
+[Unit]
+Description=Milky Lightning Spamcoin (local UI, no keys)
+After=network-online.target
+
+[Service]
+User=USER
+WorkingDirectory=/path/to/milky-lightning-spamcoin
+ExecStart=/path/to/milky-lightning-spamcoin/.venv/bin/python web.py
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target

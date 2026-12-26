@@ -1,0 +1,98 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Milky Lightning Spamcoin</title>
+<style>
+body{font:15px system-ui,sans-serif;max-width:1000px;margin:20px auto;padding:0 12px;background:#14161a;color:#e6e6e6}
+h1{font-size:22px}h2{font-size:17px;margin-top:28px;border-bottom:1px solid #333;padding-bottom:4px}
+input,select,button,textarea{font:inherit;background:#1f2329;color:#e6e6e6;border:1px solid #444;border-radius:5px;padding:6px}
+input[type=text]{width:100%;box-sizing:border-box}button{cursor:pointer;background:#2b5fb3;border-color:#2b5fb3}
+button.danger{background:#b3402b;border-color:#b3402b}button:disabled{opacity:.5}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:4px 6px;border-bottom:1px solid #2a2a2a;text-align:left}
+.mono{font-family:ui-monospace,monospace;word-break:break-all}.row{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}.row>*{flex:1;min-width:160px}
+.tag{padding:1px 6px;border-radius:4px;font-size:12px;white-space:nowrap}.AMBAS{background:#1f5c2e}.SOLO-XBT{background:#7a5a12}.SOLO-SPAMCOIN{background:#444}.ALERTA{background:#b3402b}
+.warn{background:#5c2a1f;padding:8px;border-radius:5px;margin:6px 0}.ok{background:#1f5c2e;padding:8px;border-radius:5px;margin:6px 0}
+.err{color:#ff8f7a}.note{color:#9aa;font-size:13px}#qr img{background:#fff;max-width:100%;image-rendering:pixelated}
+</style>
+<h1>Milky Lightning Spamcoin</h1>
+<p class="note">Sin claves privadas. La xpub solo se envía a tus servidores Fulcrum y no se guarda. Los fondos en canales Lightning abiertos no aparecen aquí: todo lo listado se puede mover sin cerrar canales.</p>
+
+<h2>1 · Ver UTXO</h2>
+<div class="row"><input type="text" id="xpub" placeholder="xpub / zpub de la cuenta (lncli wallet accounts list)" autocomplete="off" spellcheck="false"></div>
+<div class="row"><select id="tipo"><option value="">bc1q y bc1p</option><option value="wpkh">solo bc1q (m/84')</option><option value="tr">solo bc1p (m/86')</option></select>
+<input type="text" id="gap" value="100" title="direcciones vacías seguidas antes de parar"><button id="bscan">Buscar</button></div>
+<div id="scanmsg" class="note"></div>
+<table id="tabla" hidden><thead><tr><th></th><th>Clase</th><th>Importe</th><th>Dirección</th><th>Ruta</th><th>UTXO</th></tr></thead><tbody></tbody></table>
+
+<h2>Canales · ¿hay XBT en juego?</h2>
+<p class="note">Pega la salida de <span class="mono">lncli listchannels</span> y, si quieres, también la de <span class="mono">lncli closedchannels</span> (o líneas txid:salida). No lleva claves. Solo se consulta a tus Fulcrum y no se guarda.</p>
+<div class="row"><textarea id="chtxt" rows="5" style="width:100%;box-sizing:border-box" spellcheck="false" placeholder='{"channels": [ … ]}'></textarea></div>
+<div class="row"><button id="bch">Comprobar canales</button></div>
+<div id="chmsg" class="note"></div>
+<table id="chtabla" hidden><thead><tr><th>Resultado</th><th>Capacidad</th><th>Tu lado</th><th>XBT</th><th>Spamcoin</th><th>Canal</th></tr></thead><tbody></tbody></table>
+
+<h2>2 · Preparar movimiento</h2>
+<div class="row"><select id="cadena"><option value="xbt">Mover en XBT (firma 0x21, no toca Spamcoin)</option><option value="spm">Mover en Spamcoin (firma corriente)</option></select>
+<input type="text" id="huella" placeholder="huella maestra, 8 hex (la muestra el SeedSigner)" autocomplete="off"></div>
+<div class="row"><input type="text" id="destino" placeholder="dirección de destino" autocomplete="off" spellcheck="false">
+<input type="text" id="fee" placeholder="comisión en sat/vB (p. ej. 0.5)" style="max-width:220px"></div>
+<div class="row"><span id="sel" class="note">0 UTXO marcados</span><button id="bprep">Preparar PSBT</button></div>
+<div id="prepmsg"></div>
+<div id="prep" hidden><div id="resumen"></div><div id="qr"></div>
+<p><button id="bdl">Descargar .psbt</button> <span class="note">o escanea el QR con el SeedSigner</span></p></div>
+
+<h2>3 · Emitir</h2>
+<p class="note">Sube el PSBT firmado (fichero de la microSD) o pégalo en base64. No hace falta haberlo preparado aquí: la cadena se deduce de la firma (0x21 → XBT, corriente → Spamcoin).</p>
+<div class="row"><input type="file" id="fsig"><input type="text" id="tsig" placeholder="…o PSBT firmado en base64" autocomplete="off" spellcheck="false"></div>
+<div class="row"><button id="brev">Revisar</button></div>
+<div id="revmsg"></div>
+<div id="rev" hidden><div class="row"><input type="text" id="conf" placeholder="escribe EMITIR"><button id="bemit" class="danger">Emitir</button></div></div>
+<div id="emitmsg"></div>
+<script>
+const $=id=>document.getElementById(id);let prep=null,firmado=null,timer=null,cadenaRev=null;
+const btc=s=>(s/1e8).toFixed(8);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let ocupado=0;function busy(n){ocupado+=n;document.querySelectorAll('button').forEach(b=>b.disabled=ocupado>0);document.title=(ocupado>0?'⏳ ':'')+'Milky Lightning Spamcoin'}
+async function api(p,d){busy(1);try{return await api0(p,d)}finally{busy(-1)}}
+async function api0(p,d){const c=new AbortController();const t=setTimeout(()=>c.abort(),180000);let r;try{r=await fetch(p,{signal:c.signal,method:'POST',headers:{'Content-Type':'application/json','X-Milky':'1'},body:JSON.stringify(d)})}catch(e){throw new Error(e.name=='AbortError'?'el servidor tarda demasiado (3 min); prueba con un gap menor':'sin conexión con Milky')}finally{clearTimeout(t)}
+ const j=await r.json().catch(()=>({error:'respuesta ilegible'}));if(!r.ok)throw new Error(j.error||'error');return j}
+function marcados(){return [...document.querySelectorAll('#tabla input:checked')].map(c=>c.value)}
+function upsel(){const m=[...document.querySelectorAll('#tabla input:checked')];
+ $('sel').textContent=m.length+' UTXO marcados · '+btc(m.reduce((a,c)=>a+Number(c.dataset.sats),0))}
+$('bscan').onclick=async()=>{$('scanmsg').textContent='Consultando tus servidores…';$('scanmsg').className='note';$('tabla').hidden=true;
+ try{const j=await api('/api/scan',{xpub:$('xpub').value,tipo:$('tipo').value,gap:$('gap').value});
+  const tb=$('tabla').tBodies[0];tb.innerHTML='';
+  for(const u of j.utxos){const c=u.clase.split(' ')[0];const tr=tb.insertRow();
+   tr.innerHTML=`<td><input type="checkbox" value="${esc(u.txid)}:${u.vout}" data-sats="${u.sats}"></td><td><span class="tag ${c}" title="${esc(u.nota)}">${esc(u.clase)}</span></td><td>${btc(u.sats)}</td><td class="mono">${esc(u.direccion)}</td><td>${esc(u.tipo)} ${esc(u.ruta)}</td><td class="mono">${esc(u.txid.slice(0,12))}…:${u.vout} @${u.altura}</td>`}
+  tb.querySelectorAll('input').forEach(c=>c.onchange=upsel);upsel();$('tabla').hidden=!j.utxos.length;
+  $('scanmsg').textContent=`XBT altura ${j.alturas.xbt} · Spamcoin altura ${j.alturas.spm} · fork ${j.fork} · ${j.direcciones} direcciones con historial · ${j.utxos.length} UTXO`;
+ }catch(e){$('scanmsg').textContent=e.message;$('scanmsg').className='err'}};
+const est=e=>e.estado+(e.altura>0?' @'+e.altura:'')+(e.gasto_txid?' → '+e.gasto_txid.slice(0,10)+'…':'');
+$('bch').onclick=async()=>{$('chmsg').textContent='Consultando tus servidores…';$('chmsg').className='note';$('chtabla').hidden=true;
+ try{const j=await api('/api/canales',{texto:$('chtxt').value});const tb=$('chtabla').tBodies[0];tb.innerHTML='';
+  for(const c of j.canales){const v=c.veredicto;const k=v.startsWith('ALERTA')?'ALERTA':v.startsWith('XBT')?'SOLO-XBT':v.startsWith('SOLO')?'SOLO-SPAMCOIN':'AMBAS';
+   const tr=tb.insertRow();tr.innerHTML=`<td><span class="tag ${k}">${esc(v)}</span><div class="note">${esc(c.nota)}</div></td><td>${c.sats!=null?btc(c.sats):'?'}</td><td>${c.local!=null?btc(c.local):'—'}</td><td>${esc(est(c.xbt))}</td><td>${esc(est(c.spm))}</td><td class="mono">${esc(c.txid.slice(0,12))}…:${c.vout}${c.par?'<br>par '+esc(c.par.slice(0,12))+'…':''}${c.lnd?'<br>lncli: '+esc(c.lnd)+(c.privado?' · privado':'')+(c.iniciador===true||c.iniciador==='INITIATOR_LOCAL'?' · abierto por ti':''):''}</td>`}
+  $('chtabla').hidden=false;const r=j.resumen;
+  $('chmsg').textContent=`${r.canales} canales · ${r.con_xbt} con XBT en juego: ${btc(r.xbt_total)} en total, ${btc(r.xbt_tuyo)} en tu lado según lncli · ${r.alertas} alertas`;
+  $('chmsg').className=r.alertas?'err':'note';
+ }catch(e){$('chmsg').textContent=e.message;$('chmsg').className='err'}};
+$('bprep').onclick=async()=>{$('prepmsg').innerHTML='<div class="note">Preparando… (vuelve a consultar los UTXO; puede tardar)</div>';$('prep').hidden=true;clearInterval(timer);
+ try{prep=await api('/api/preparar',{xpub:$('xpub').value,huella:$('huella').value,destino:$('destino').value,fee:$('fee').value,cadena:$('cadena').value,utxos:marcados(),gap:$('gap').value});
+  $('resumen').innerHTML=prep.avisos.map(a=>`<div class="warn">${esc(a)}</div>`).join('')+
+   `<div class="ok">Entradas ${btc(prep.entradas)} → destino ${btc(prep.salida)} · comisión ${prep.comision} sat · cuenta ${esc(prep.ruta)}<br>Fírmalo en el SeedSigner con el <b>modo XBT ${prep.modo_xbt}</b>.</div>`;
+  let i=0;const img=new Image();$('qr').innerHTML='';$('qr').appendChild(img);img.src=prep.qr[0];
+  if(prep.qr.length>1)timer=setInterval(()=>{i=(i+1)%prep.qr.length;img.src=prep.qr[i]},400);
+  $('prepmsg').innerHTML='';$('prep').hidden=false;
+ }catch(e){$('prepmsg').innerHTML=`<div class="err">${esc(e.message)}</div>`}};
+$('bdl').onclick=()=>{const b=Uint8Array.from(atob(prep.psbt),c=>c.charCodeAt(0));const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([b]));a.download='milky-'+prep.txid.slice(0,12)+'.psbt';a.click()};
+async function leerFirmado(){const f=$('fsig').files[0];if(!f)return $('tsig').value.trim();
+ const b=new Uint8Array(await f.arrayBuffer());const t=new TextDecoder().decode(b.slice(0,5));
+ if(t.startsWith('psbt')){let s='';b.forEach(x=>s+=String.fromCharCode(x));return btoa(s)}return new TextDecoder().decode(b).trim()}
+$('brev').onclick=async()=>{$('revmsg').innerHTML='';$('emitmsg').innerHTML='';$('rev').hidden=true;
+ try{firmado=await leerFirmado();if(!firmado)throw new Error('sube o pega el PSBT firmado');
+  const j=await api('/api/revisar',{preparado:prep?prep.psbt:null,firmado,cadena:prep?prep.cadena:null});cadenaRev=j.cadena;
+  $('revmsg').innerHTML=`<div class="ok">Firma correcta para <b>${j.cadena=='xbt'?'XBT':'Spamcoin'}</b>. ${j.n} entradas, ${btc(j.entradas)} → ${btc(j.salida)}, comisión ${j.comision} sat (${(j.comision/j.vsize).toFixed(2)} sat/vB)<br>${j.destinos.map(d=>`→ <span class="mono">${esc(d.direccion)}</span> ${btc(d.sats)}`).join('<br>')}<br><span class="mono">${esc(j.txid)}</span></div>`+(j.aviso?`<div class="warn">${esc(j.aviso)}</div>`:'');
+  $('rev').hidden=false}catch(e){$('revmsg').innerHTML=`<div class="err">${esc(e.message)}</div>`}};
+$('bemit').onclick=async()=>{try{const j=await api('/api/emitir',{preparado:prep?prep.psbt:null,firmado,cadena:cadenaRev,confirmo:$('conf').value.trim()});
+  $('emitmsg').innerHTML=`<div class="ok">Emitida en ${j.cadena=='xbt'?'XBT':'Spamcoin'}: <span class="mono">${esc(j.emitida)}</span></div>`;$('rev').hidden=true}
+ catch(e){$('emitmsg').innerHTML=`<div class="err">${esc(e.message)}</div>`}};
+</script></html>
